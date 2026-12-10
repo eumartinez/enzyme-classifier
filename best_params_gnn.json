@@ -1,0 +1,13 @@
+{
+  "num_layers": 5,
+  "hidden_dim": 64,
+  "dropout": 0.10181947407235327,
+  "pooling": "max",
+  "batch_norm": true,
+  "residual": true,
+  "use_edge_weight": false,
+  "learning_rate": 0.0006216767625770054,
+  "weight_decay": 0.00044417862835810485,
+  "batch_size": 16,
+  "metric": "f1"
+}

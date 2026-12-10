@@ -1,0 +1,22 @@
+/ enzyme/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.claude/
+.github/modernize/
+
+dataset/*.pdb
+!dataset/11as.pdb
+!dataset/12ca.pdb
+!dataset/1a0c.pdb
+!dataset/1aco.pdb
+!dataset/1agn.pdb
+!dataset/2a7u.pdb
+
+processed_dataset/*.pt
+processed_dataset/residue_*/
+
+saved_models/figures_old/
+*.tiff
+*.tmp

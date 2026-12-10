@@ -1,0 +1,11 @@
+torch>=2.10
+torch_geometric>=2.8
+numpy>=2.5
+scipy>=1.18
+biopython>=1.88
+optuna>=5.1
+matplotlib>=3.11
+gradio>=6.33
+plotly>=7.2
+requests>=2.34
+pytest>=8
