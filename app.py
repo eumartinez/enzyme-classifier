@@ -1,8 +1,10 @@
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 import streamlit as st
+from streamlit.runtime import exists as streamlit_is_running
 
 from inference import (
     CLASS_LABELS, CLASS_NAMES, CUTOFF, KNOWN_LABELS, ROOT, build_atom_graph, get_model, is_non_enzyme,
@@ -155,5 +157,15 @@ def main():
         st.plotly_chart(result[2], width="stretch", height=700)
 
 
+def run_through_streamlit():
+    from streamlit.web import cli
+
+    sys.argv = ["streamlit", "run", str(Path(__file__).resolve()), *sys.argv[1:]]
+    sys.exit(cli.main())
+
+
 if __name__ == "__main__":
-    main()
+    if streamlit_is_running():
+        main()
+    else:
+        run_through_streamlit()
