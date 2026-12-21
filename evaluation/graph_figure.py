@@ -135,7 +135,7 @@ def describe(config, graph, residue_graph, vocabulary) -> list[tuple[str, str]]:
     norm = "BatchNorm" if config.batch_norm else "no norm"
     common = [
         ("Layers", f"{conv}; {config.num_layers} × {config.hidden_dim} ch, {norm}{', residual' if config.residual else ''}"),
-        ("Readout", f"{config.pooling.replace('_', ' + ')} pooling → MLP → 7 EC classes"),
+        ("Readout", f"{config.pooling.replace('_', ' + ')} pooling → MLP → {config.num_classes} classes"),
     ]
     if getattr(config, "node_level", "atoms") == "residues":
         return [

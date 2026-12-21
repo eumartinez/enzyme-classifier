@@ -18,5 +18,7 @@ processed_dataset/*.pt
 processed_dataset/residue_*/
 
 saved_models/figures_old/
+logs/
+optuna/
 *.tiff
 *.tmp

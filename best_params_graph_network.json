@@ -1,0 +1,17 @@
+{
+  "num_layers": 3,
+  "hidden_dim": 32,
+  "dropout": 0.3118273996694524,
+  "conv": "gcn",
+  "pooling": "max",
+  "batch_norm": false,
+  "residual": false,
+  "use_edge_type": false,
+  "use_edge_weight": false,
+  "edge_dim": 8,
+  "learning_rate": 0.0014221199739697214,
+  "weight_decay": 3.902762553553295e-06,
+  "batch_size": 16,
+  "label_smoothing": 0.10436966435001434,
+  "metric": "f1"
+}

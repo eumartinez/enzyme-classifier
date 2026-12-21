@@ -1,5 +1,4 @@
 import argparse
-import gc
 import json
 import sys
 import warnings
@@ -22,6 +21,8 @@ from training.trainer import (
     Trainer,
     build_configs,
     load_params,
+    is_out_of_memory,
+    release_memory,
     resolve_model,
     split_ids,
 )
@@ -59,9 +60,21 @@ class HyperparameterTuner:
         )
 
     def run(self, num_trials: int, timeout: float | None = None, output: str | Path | None = DEFAULT_PARAMS_PATH) -> dict:
-        self.study.optimize(
-            self._objective, n_trials=num_trials, timeout=timeout, catch=(torch.cuda.OutOfMemoryError,)
-        )
+        # With a persistent storage the study may already hold trials from an interrupted
+        # run, so only the missing ones are executed and `--trials` stays a total.
+        finished = sum(trial.state.is_finished() for trial in self.study.get_trials(deepcopy=False))
+        remaining = max(0, num_trials - finished)
+        if finished:
+            print(f"Study '{self.study.study_name}' already holds {finished} finished trial(s); "
+                  f"running {remaining} more to reach {num_trials}.")
+        if remaining:
+            self.study.optimize(
+                self._objective, n_trials=remaining, timeout=timeout,
+                catch=(torch.cuda.OutOfMemoryError, torch.AcceleratorError),
+            )
+        if not any(trial.state == optuna.trial.TrialState.COMPLETE
+                   for trial in self.study.get_trials(deepcopy=False)):
+            raise RuntimeError(f"No trial of '{self.study.study_name}' completed; nothing to save.")
         best = self.study.best_trial
         print(f"Best trial: {best.number} | validation {self.metric}: {best.value:.4f}")
         print(f"Best parameters: {best.params}")
@@ -87,12 +100,12 @@ class HyperparameterTuner:
                 raise optuna.TrialPruned()
 
         try:
-            history = Trainer(self.model_class(model_config), train_config).fit(self.train_dataset, self.val_dataset, report)
-        except torch.cuda.OutOfMemoryError:
-            gc.collect()
-            torch.cuda.empty_cache()
-            raise optuna.TrialPruned("CUDA out of memory")
-        return history["best_score"]
+            return Trainer(self.model_class(model_config), train_config).fit(self.train_dataset, self.val_dataset, report)["best_score"]
+        except RuntimeError as error:
+            if not is_out_of_memory(error):
+                raise
+        release_memory()
+        raise optuna.TrialPruned("CUDA out of memory")
 
     def _suggest(self, trial: optuna.Trial) -> dict:
         return {

@@ -41,10 +41,12 @@ class DatasetBuilder:
         dataset_dir: str | Path = "dataset",
         output_dir: str | Path = "processed_dataset",
         cutoff: float = 5.0,
+        workers: int | None = None,
     ) -> None:
         self.dataset_dir = Path(dataset_dir)
         self.output_dir = Path(output_dir)
         self.cutoff = cutoff
+        self.workers = workers
         self.schema = f"{GraphBuilder.SCHEMA}:{cutoff:g}"
         self.labels_file = self.dataset_dir / "labels.csv"
         self.manifest_file = self.output_dir / "manifest.csv"
@@ -78,8 +80,11 @@ class DatasetBuilder:
                 missing += 1
         reused, failed = len(manifest), 0
 
-        print(f"Converting {len(pending)} PDB files ({reused} already converted)...")
-        with ProcessPoolExecutor(initializer=_init_worker, initargs=(self.cutoff,)) as executor:
+        print(f"Converting {len(pending)} PDB files ({reused} already converted)"
+              f"{'' if self.workers is None else f' with {self.workers} workers'}...")
+        with ProcessPoolExecutor(
+            max_workers=self.workers, initializer=_init_worker, initargs=(self.cutoff,)
+        ) as executor:
             results = executor.map(_convert, [task for _, task in pending], chunksize=8)
             for index, ((label, task), (counts, error)) in enumerate(zip(pending, results), 1):
                 if error:
@@ -113,8 +118,9 @@ def main() -> None:
     parser.add_argument("--dataset-dir", default="dataset")
     parser.add_argument("--output-dir", default="processed_dataset")
     parser.add_argument("--cutoff", type=float, default=5.0)
+    parser.add_argument("--workers", type=int, help="worker processes (default: every CPU)")
     arguments = parser.parse_args()
-    DatasetBuilder(arguments.dataset_dir, arguments.output_dir, arguments.cutoff).run()
+    DatasetBuilder(arguments.dataset_dir, arguments.output_dir, arguments.cutoff, arguments.workers).run()
 
 
 if __name__ == "__main__":

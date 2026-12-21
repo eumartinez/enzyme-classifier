@@ -1,4 +1,7 @@
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import matplotlib
 
@@ -7,6 +10,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyBboxPatch
+
+from data.classes import class_labels
 
 METRIC_LABELS = {
     "accuracy": "Accuracy",
@@ -130,18 +135,19 @@ class PublicationFigureGenerator:
         return saved + self.architecture(model)
 
     def class_distribution(self, targets, class_names: list[str], split: str, title: str) -> list[Path]:
-        counts = np.bincount(np.asarray(targets), minlength=len(class_names))
+        counts = np.bincount(np.asarray(targets, dtype=np.int64), minlength=len(class_names))
         total = int(counts.sum())
         positions = np.arange(len(class_names))
+        share = (lambda count: f"\n({count / total:.1%})") if total else (lambda count: "")
         with plt.rc_context(self.STYLE):
             fig, ax = plt.subplots(figsize=(self.double_column_in, 3.0), layout="constrained")
             ax.bar(positions, counts, 0.68, color=self.DISTRIBUTION_COLORS[split], edgecolor="black", linewidth=0.4, zorder=2)
             for x, count in zip(positions, counts):
-                ax.text(x, count + counts.max() * 0.015, f"{count}\n({count / total:.1%})", ha="center", va="bottom",
+                ax.text(x, count + counts.max() * 0.015, f"{count}{share(count)}", ha="center", va="bottom",
                         fontsize=7, linespacing=1.1)
             ax.set_xticks(positions)
-            ax.set_xticklabels([f"EC {index + 1}\n{name}" for index, name in enumerate(class_names)], fontsize=7)
-            ax.set_ylim(0, counts.max() * 1.25)
+            ax.set_xticklabels(class_labels(class_names, separator="\n"), fontsize=7)
+            ax.set_ylim(0, max(counts.max() * 1.25, 1.0))
             ax.set_ylabel("Number of proteins")
             ax.set_title(f"{title}  |  Total = {total}", pad=4, fontweight="bold")
             self._style_axes(ax)
@@ -207,7 +213,7 @@ class PublicationFigureGenerator:
 
     @staticmethod
     def _confusion(targets: np.ndarray, predictions: np.ndarray, num_classes: int) -> np.ndarray:
-        pairs = num_classes * np.asarray(targets) + np.asarray(predictions)
+        pairs = num_classes * np.asarray(targets, dtype=np.int64) + np.asarray(predictions, dtype=np.int64)
         return np.bincount(pairs, minlength=num_classes**2).reshape(num_classes, num_classes)
 
     @staticmethod
@@ -305,7 +311,8 @@ class PublicationFigureGenerator:
         self._box(ax, 75, 24, 86, 38, "pool", "Pooling", pooling_lines)
         self._box(ax, 89, 24, 99.5, 38, "head", "MLP head",
                   ["Linear, ReLU,", "Dropout, Linear", f"{pooled} → {hidden} → {config.num_classes}"])
-        self._box(ax, 89, 6, 99.5, 16, "out", "Output", ["EC class", f"logits ({config.num_classes})"])
+        self._box(ax, 89, 6, 99.5, 16, "out", "Output",
+                  ["EC class / non-enzyme", f"logits ({config.num_classes})"])
 
         first_center = (spans[0][0] + spans[0][1]) / 2
         self._arrow(ax, [(19, 31), (spans[0][0], 31)])

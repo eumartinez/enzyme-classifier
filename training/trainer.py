@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 warnings.filterwarnings("ignore", message=r".*torch\.jit\.script", category=FutureWarning)
 
 import argparse
+import gc
 import importlib
 import json
 import math
@@ -15,6 +16,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy.stats import rankdata
+from torch_geometric.data import Batch
 from torch_geometric.loader import DataLoader
 
 from data.graph_dataset import GraphDataset
@@ -26,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = ROOT / "processed_dataset"
 DEFAULT_PARAMS_PATH = ROOT / "best_params_gearnet.json"
 DEFAULT_OUTPUT_DIR = ROOT / "saved_models"
+GPU_MEMORY_FRACTION = 0.8
 
 
 def roc_auc(positive: np.ndarray, scores: np.ndarray) -> float:
@@ -68,6 +71,18 @@ def compute_metrics(targets: np.ndarray, probabilities: np.ndarray) -> dict[str,
         if ranking
         else float("nan"),
     }
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    return isinstance(error, torch.cuda.OutOfMemoryError) or (
+        isinstance(error, RuntimeError) and "out of memory" in str(error).lower()
+    )
+
+
+def release_memory() -> None:
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def class_weights(targets: np.ndarray, num_classes: int) -> np.ndarray:
@@ -184,6 +199,8 @@ class Trainer:
     def __init__(self, model: torch.nn.Module, config: TrainConfig, device: str | None = None) -> None:
         self.config = config
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        if self.device.type == "cuda":
+            torch.cuda.set_per_process_memory_fraction(GPU_MEMORY_FRACTION, self.device.index or 0)
         self.model = model.to(self.device)
         self.weight = None
 
@@ -211,17 +228,22 @@ class Trainer:
             self.model.train()
             targets, probabilities, loss_total = [], [], 0.0
             for batch in train_loader:
-                batch = batch.to(self.device)
-                optimizer.zero_grad()
-                logits = self.model(batch)
-                loss = F.cross_entropy(logits, batch.y, weight=self.weight, label_smoothing=self.config.label_smoothing)
-                loss.backward()
+                total = batch.num_graphs
+                optimizer.zero_grad(set_to_none=True)
+
+                def step(chunk):
+                    logits = self.model(chunk)
+                    loss = F.cross_entropy(logits, chunk.y, weight=self.weight, label_smoothing=self.config.label_smoothing)
+                    (loss * chunk.num_graphs / total).backward()
+                    return logits.detach().cpu(), chunk.y.cpu(), (loss.detach() * chunk.num_graphs).cpu().reshape(1)
+
+                logits, batch_targets, losses = self._run_chunked(batch, step, lambda: optimizer.zero_grad(set_to_none=True))
                 if self.config.grad_clip:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
                 optimizer.step()
-                loss_total += loss.item() * len(batch.y)
-                probabilities.append(F.softmax(logits.detach(), dim=1).cpu())
-                targets.append(batch.y.cpu())
+                loss_total += float(losses.sum())
+                probabilities.append(F.softmax(logits, dim=1))
+                targets.append(batch_targets)
             train_metrics = compute_metrics(torch.cat(targets).numpy(), torch.cat(probabilities).numpy())
             train_metrics["loss"] = loss_total / sum(len(chunk) for chunk in targets)
             validation_metrics = self.evaluate(val_loader)
@@ -282,10 +304,29 @@ class Trainer:
         self.model.eval()
         targets, logits = [], []
         for batch in loader:
-            batch = batch.to(self.device)
-            logits.append(self.model(batch).cpu())
-            targets.append(batch.y.cpu())
+            batch_logits, batch_targets = self._run_chunked(batch, lambda chunk: (self.model(chunk).cpu(), chunk.y.cpu()))
+            logits.append(batch_logits)
+            targets.append(batch_targets)
         return torch.cat(targets), torch.cat(logits)
+
+    def _run_chunked(self, batch, step, on_retry=None) -> tuple[torch.Tensor, ...]:
+        graphs, size = None, batch.num_graphs
+        while True:
+            try:
+                chunks = [batch] if graphs is None else [
+                    Batch.from_data_list(graphs[start:start + size]) for start in range(0, len(graphs), size)
+                ]
+                outputs = [step(chunk.to(self.device)) for chunk in chunks]
+                return tuple(torch.cat(parts) for parts in zip(*outputs))
+            except RuntimeError as error:
+                if not is_out_of_memory(error) or size == 1:
+                    raise
+            if on_retry is not None:
+                on_retry()
+            release_memory()
+            if graphs is None:
+                graphs = batch.cpu().to_data_list()
+            size = (size + 1) // 2
 
 
 def format_metrics(metrics: dict[str, float]) -> str:

@@ -18,6 +18,7 @@ import torch
 import torch.nn.functional as F
 from torch_geometric.data import Batch, Data
 
+from data.classes import CLASS_NAMES as DEFAULT_CLASS_NAMES, class_label, is_non_enzyme
 from preprocessing.graph_builder import GraphBuilder
 from preprocessing.pdb_parser import PdbParser
 from training.trainer import load_model, resolve_model
@@ -27,9 +28,6 @@ PROCESSED_DIR = ROOT / "processed_dataset"
 RCSB_URL = "https://files.rcsb.org/download/{}.pdb"
 PDB_ID_PATTERN = re.compile(r"^[0-9][A-Za-z0-9]{3}$")
 MAX_ATOMS = 25_000
-DEFAULT_CLASS_NAMES = (
-    "Oxidoreductases", "Transferases", "Hydrolases", "Lyases", "Isomerases", "Ligases", "Translocases",
-)
 
 
 def _training_cutoff() -> float:
@@ -60,6 +58,7 @@ def _known_labels() -> dict[str, int]:
 
 CUTOFF = _training_cutoff()
 CLASS_NAMES = _class_names()
+CLASS_LABELS = [class_label(index, name) for index, name in enumerate(CLASS_NAMES)]
 KNOWN_LABELS = _known_labels()
 
 

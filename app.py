@@ -1,48 +1,26 @@
-import html
+import tempfile
 import time
 from pathlib import Path
 
-import gradio as gr
-import plotly
+import streamlit as st
 
 from inference import (
-    CLASS_NAMES, CUTOFF, KNOWN_LABELS, ROOT, build_atom_graph, get_model, list_saved_models, model_input, predict,
-    resolve_pdb,
+    CLASS_LABELS, CLASS_NAMES, CUTOFF, KNOWN_LABELS, ROOT, build_atom_graph, get_model, is_non_enzyme,
+    list_saved_models, model_input, predict, resolve_pdb,
 )
 from visualization import atom_graph_figure, residue_graph_figure
 
 METRIC_LABELS = {"accuracy": "Accuracy", "precision": "Precision", "recall": "Recall", "f1": "F1 macro",
                  "roc_auc": "ROC-AUC", "pr_auc": "PR-AUC"}
 EXAMPLE_IDS = ("1a0c", "1agn", "11as", "12ca", "1aco")
-PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
-gr.set_static_paths([PLOTLY_JS.parent])
+NON_ENZYME_NOTE = "the model considers this protein **not** to be an enzyme"
+UPLOAD_DIR = Path(tempfile.gettempdir()) / "enzyme_classifier" / "uploads"
+INTRO = ("Upload a `.pdb` structure (or enter a PDB ID), choose a trained model and get the predicted "
+         "class together with the graph the model receives. Besides the seven EC classes the model has "
+         "a **Non-enzymes** class, so a protein without catalytic activity is not forced into an EC class.")
 
 
-REDRAW_SCENE = """
-const plot = document.getElementById('{plot_id}');
-const redraw = () => {
-    const eye = plot._fullLayout && plot._fullLayout.scene.camera.eye;
-    if (eye) Plotly.relayout(plot, {'scene.camera.eye': {x: eye.x, y: eye.y, z: eye.z}});
-};
-new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) setTimeout(redraw, 150);
-}, {threshold: 0.25}).observe(plot);
-plot.addEventListener('mouseenter', redraw, {once: true});
-"""
-
-
-def figure_html(figure) -> str:
-    page = figure.to_html(include_plotlyjs=f"/gradio_api/file={PLOTLY_JS.as_posix()}", full_html=True,
-                          config={"responsive": True, "displaylogo": False}, post_script=REDRAW_SCENE)
-    return (f'<iframe srcdoc="{html.escape(page, quote=True)}" '
-            'style="width:100%; height:700px; border:0;"></iframe>')
-
-
-def model_choices() -> list[str]:
-    return list(list_saved_models())
-
-
-def describe_model(name: str | None) -> str:
+def describe_model(name):
     models = list_saved_models()
     if not name or name not in models:
         return "No saved models in `saved_models/`. Train one with `python main.py --models gearnet`."
@@ -61,34 +39,37 @@ def describe_model(name: str | None) -> str:
     return "\n\n".join(lines)
 
 
-def refresh_models(current: str | None):
-    choices = model_choices()
-    value = current if current in choices else (choices[0] if choices else None)
-    return gr.update(choices=choices, value=value), describe_model(value)
+def store_upload(upload):
+    if upload is None:
+        return None
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_DIR / upload.name
+    path.write_bytes(upload.getvalue())
+    return str(path)
 
 
-def classify(model_name: str | None, pdb_file: str | None, pdb_id: str | None):
+def classify(model_name, pdb_file, pdb_id):
     models = list_saved_models()
     if not model_name or model_name not in models:
-        raise gr.Error("Select a saved model.")
-    try:
-        pdb_path, protein_id = resolve_pdb(pdb_file, pdb_id)
-        started = time.perf_counter()
-        atom_graph = build_atom_graph(pdb_path)
-        saved = models[model_name]
-        model = get_model(saved)
-        graph = model_input(model, atom_graph)
-        probabilities = predict(model, graph)
-        elapsed = time.perf_counter() - started
-    except gr.Error:
-        raise
-    except Exception as error:
-        raise gr.Error(f"{type(error).__name__}: {error}") from error
+        raise ValueError("Select a saved model.")
+    pdb_path, protein_id = resolve_pdb(pdb_file, pdb_id)
+    started = time.perf_counter()
+    atom_graph = build_atom_graph(pdb_path)
+    saved = models[model_name]
+    model = get_model(saved)
+    graph = model_input(model, atom_graph)
+    probabilities = predict(model, graph)
+    elapsed = time.perf_counter() - started
 
-    label = {f"EC {index + 1} · {name}": float(p) for index, (name, p) in enumerate(zip(CLASS_NAMES, probabilities))}
+    if len(probabilities) != len(CLASS_LABELS):
+        raise ValueError(f"'{model_name}' predicts {len(probabilities)} classes but the dataset defines "
+                         f"{len(CLASS_LABELS)} ({', '.join(CLASS_LABELS)}). Retrain it on the current dataset.")
+
     best = int(probabilities.argmax())
     summary = [
-        f"### {protein_id.upper()} → EC {best + 1} · {CLASS_NAMES[best]} ({probabilities[best]:.1%})",
+        f"### {protein_id.upper()} → {CLASS_LABELS[best]} ({probabilities[best]:.1%})",
+        *([f"⚠️ {NON_ENZYME_NOTE}: no EC class is assigned to it."]
+          if is_non_enzyme(best, CLASS_NAMES[best]) else []),
         f"Atom graph: **{atom_graph.num_nodes:,}** nodes, **{atom_graph.num_edges:,}** directed edges "
         f"(cutoff {CUTOFF:g} Å)",
     ]
@@ -98,7 +79,7 @@ def classify(model_name: str | None, pdb_file: str | None, pdb_id: str | None):
     if protein_id in KNOWN_LABELS:
         true = KNOWN_LABELS[protein_id]
         mark = "✅" if true == best else "❌"
-        summary.append(f"{mark} True class in the dataset: EC {true + 1} · {CLASS_NAMES[true]} "
+        summary.append(f"{mark} True class in the dataset: {CLASS_LABELS[true]} "
                        "(this protein may have been in the training set)")
     summary.append(f"Time: {elapsed:.1f} s")
 
@@ -107,41 +88,72 @@ def classify(model_name: str | None, pdb_file: str | None, pdb_id: str | None):
         figure = residue_graph_figure(atom_graph, graph, title)
     else:
         figure = atom_graph_figure(atom_graph, title)
-    return label, "\n\n".join(summary), figure_html(figure)
+    probability_map = {label: float(p) for label, p in zip(CLASS_LABELS, probabilities)}
+    return probability_map, "\n\n".join(summary), figure
 
 
-def build_app() -> gr.Blocks:
-    choices = model_choices()
-    initial = choices[0] if choices else None
-    examples = [[str(ROOT / "dataset" / f"{pdb_id}.pdb")] for pdb_id in EXAMPLE_IDS
-                if (ROOT / "dataset" / f"{pdb_id}.pdb").is_file()]
+def render_probabilities(probabilities):
+    st.caption("Probability per class")
+    for label, value in sorted(probabilities.items(), key=lambda item: item[1], reverse=True):
+        st.progress(min(max(value, 0.0), 1.0), text=f"{label} — {value:.1%}")
 
-    with gr.Blocks(title="Enzyme classifier (EC)") as app:
-        gr.Markdown("# Enzyme classifier by EC class\n"
-                    "Upload a `.pdb` structure (or enter a PDB ID), choose a trained model and "
-                    "get the predicted EC class together with the graph the model receives.")
-        with gr.Row():
-            with gr.Column(scale=1, min_width=320):
-                with gr.Row():
-                    model = gr.Dropdown(choices, value=initial, label="Saved model", scale=4)
-                    refresh = gr.Button("↻", scale=1, min_width=40)
-                model_info = gr.Markdown(describe_model(initial))
-                pdb_file = gr.File(label="PDB file", file_types=[".pdb"], type="filepath")
-                pdb_id = gr.Textbox(label="… or PDB ID (downloaded from RCSB)", placeholder="e.g. 1a0c")
-                run = gr.Button("Classify", variant="primary")
-                if examples:
-                    gr.Examples(examples, inputs=[pdb_file], label="Dataset examples")
-            with gr.Column(scale=2):
-                prediction = gr.Label(num_top_classes=len(CLASS_NAMES), label="Probability per class")
-                summary = gr.Markdown()
-        graph_plot = gr.HTML(label="Protein graph", show_label=True)
 
-        model.change(describe_model, model, model_info)
-        refresh.click(refresh_models, model, [model, model_info])
-        run.click(classify, [model, pdb_file, pdb_id], [prediction, summary, graph_plot])
-        pdb_id.submit(classify, [model, pdb_file, pdb_id], [prediction, summary, graph_plot])
-    return app
+def main():
+    st.set_page_config(page_title="Enzyme classifier (EC)", page_icon="🧬", layout="wide")
+    st.title("Enzyme classifier by EC class")
+    st.markdown(INTRO)
+
+    if "result" not in st.session_state:
+        st.session_state.result = None
+    if "pdb_id" not in st.session_state:
+        st.session_state.pdb_id = ""
+
+    models = list_saved_models()
+    choices = list(models)
+
+    left, right = st.columns([1, 2], gap="large")
+    with left:
+        selector, refresh = st.columns([4, 1], vertical_alignment="bottom")
+        with selector:
+            model_name = st.selectbox("Saved model", choices,
+                                      index=0 if choices else None,
+                                      placeholder="No saved models")
+        with refresh:
+            if st.button("↻", help="Reload the list of saved models", width="stretch"):
+                st.rerun()
+        st.markdown(describe_model(model_name))
+        upload = st.file_uploader("PDB file", type=["pdb"])
+        st.text_input("… or PDB ID (downloaded from RCSB)", key="pdb_id", placeholder="e.g. 1a0c")
+        run = st.button("Classify", type="primary", width="stretch")
+
+        examples = [pdb_id for pdb_id in EXAMPLE_IDS if (ROOT / "dataset" / f"{pdb_id}.pdb").is_file()]
+        if examples:
+            st.caption("Dataset examples")
+            for column, pdb_id in zip(st.columns(len(examples)), examples):
+                with column:
+                    if st.button(pdb_id.upper(), width="stretch"):
+                        st.session_state.pdb_id = pdb_id
+                        st.rerun()
+
+    if run:
+        try:
+            with st.spinner("Building the graph and running the model…"):
+                st.session_state.result = classify(model_name, store_upload(upload),
+                                                   st.session_state.pdb_id)
+        except Exception as error:
+            st.session_state.result = None
+            st.error(f"{type(error).__name__}: {error}")
+
+    result = st.session_state.result
+    with right:
+        if result is not None:
+            probabilities, summary, _ = result
+            render_probabilities(probabilities)
+            st.markdown(summary)
+
+    if result is not None:
+        st.plotly_chart(result[2], width="stretch", height=700)
 
 
 if __name__ == "__main__":
-    build_app().launch(inbrowser=True)
+    main()
