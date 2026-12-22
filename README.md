@@ -191,3 +191,11 @@ Upload size and theme are set in `.streamlit/config.toml`.
 ```bash
 pytest tests
 ```
+
+## Authorship and use of AI
+
+The system architecture and the pipeline were defined by the author, Ember Ubeimar Martinez Flor. The code was written with the support of [Claude Code](https://claude.com/claude-code) (Anthropic), and was verified and audited by the researcher.
+
+## License
+
+Released under the [MIT License](LICENSE).
