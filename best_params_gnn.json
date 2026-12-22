@@ -1,13 +1,16 @@
 {
-  "num_layers": 5,
+  "num_layers": 4,
   "hidden_dim": 64,
-  "dropout": 0.10181947407235327,
-  "pooling": "max",
+  "dropout": 0.014925078168745776,
+  "pooling": "mean",
   "batch_norm": true,
   "residual": true,
-  "use_edge_weight": false,
-  "learning_rate": 0.0006216767625770054,
-  "weight_decay": 0.00044417862835810485,
-  "batch_size": 16,
+  "use_edge_weight": true,
+  "use_edge_type": true,
+  "edge_dim": 32,
+  "learning_rate": 0.0015399485034343226,
+  "weight_decay": 8.972656375205832e-06,
+  "batch_size": 8,
+  "label_smoothing": 0.1574274282730699,
   "metric": "f1"
 }
